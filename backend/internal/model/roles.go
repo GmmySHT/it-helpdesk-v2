@@ -48,8 +48,12 @@ func IsTechnicalStaff(role UserRole) bool {
 // tidak boleh melihat BAST/cetak dokumen (hanya membaca hasil unggahan).
 func IsReporter(role UserRole) bool { return role == RoleReporter }
 
-// CanClaimTicket: staf teknis saja. Leader/admin mengelola, bukan mengerjakan.
-func CanClaimTicket(role UserRole) bool { return IsTechnicalStaff(role) }
+// CanClaimTicket: staf teknis + supervisor. Leader/admin juga boleh klaim
+// dan menyelesaikan tiket saat mereka bertindak sebagai programmer/teknisi
+// (misalnya leader yang merangkap peran programmer). Pelapor tetap dilarang.
+func CanClaimTicket(role UserRole) bool {
+	return IsTechnicalStaff(role) || IsSupervisor(role)
+}
 
 // CanEditTicketDetails: semua staf teknis + supervisor. Role dinamis lain
 // diizinkan juga SELAMA middleware RBAC modul "ticketing" level editor lolos
