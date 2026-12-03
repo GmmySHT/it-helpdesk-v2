@@ -942,6 +942,39 @@ export default function ReportsPage() {
             </div>
             <div className="rounded-lg border border-border bg-card p-6">
               <p className="mb-4 font-[family-name:var(--font-display)] text-xs uppercase tracking-wide text-text-muted">
+                Tiket Dibuat ({(staffDetail?.details || []).reduce((n, d) => n + (d.created_tickets?.length || 0), 0)})
+              </p>
+              {(staffDetail?.details || []).every((d) => (d.created_tickets?.length || 0) === 0) ? (
+                <p className="text-center text-xs text-text-muted">Belum ada tiket dibuat pada periode ini.</p>
+              ) : (
+                <div className="max-h-72 overflow-auto slim-scroll">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-card">
+                      <tr className="border-b border-border text-text-muted">
+                        <th className="pb-2 pr-3">Kode</th>
+                        <th className="pb-2 pr-3">Judul</th>
+                        <th className="pb-2 pr-3">Staf</th>
+                        <th className="pb-2 pr-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(staffDetail?.details || []).flatMap((d) =>
+                        (d.created_tickets || []).map((t: KPITicketRow, i: number) => (
+                          <tr key={`${d.staff.staff_id}-c-${t.ticket_code}-${i}`} className="border-b border-border-subtle">
+                            <td className="py-2 pr-3 font-mono text-accent">{t.ticket_code}</td>
+                            <td className="py-2 pr-3 text-text-primary">{t.title}</td>
+                            <td className="py-2 pr-3 text-text-secondary">{d.staff.staff_name}</td>
+                            <td className="py-2 pr-3 text-text-muted">{t.status}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            <div className="rounded-lg border border-border bg-card p-6">
+              <p className="mb-4 font-[family-name:var(--font-display)] text-xs uppercase tracking-wide text-text-muted">
                 Daily Task ({(staffDetail?.details || []).reduce((n, d) => n + (d.daily_tasks?.length || 0), 0)})
               </p>
               {(staffDetail?.details || []).every((d) => (d.daily_tasks?.length || 0) === 0) ? (

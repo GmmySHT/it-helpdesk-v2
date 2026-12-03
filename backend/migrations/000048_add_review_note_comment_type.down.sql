@@ -1,0 +1,3 @@
+-- PostgreSQL tidak mendukung DROP VALUE dari ENUM secara langsung.
+-- Rollback manual bila diperlukan: buat enum baru tanpa review_note,
+-- migrasi kolom, drop enum lama. Dibiarkan no-op demi aman.

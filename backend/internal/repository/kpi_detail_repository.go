@@ -72,9 +72,12 @@ type StaffKPIDetail struct {
 	// AnalyzedTickets = rincian tiket yang dianalisa staf ini. Untuk analyst
 	// yang tidak mengklaim tiket, ini satu-satunya bukti kontribusinya.
 	AnalyzedTickets []KPITicketRow      `json:"analyzed_tickets"`
-	DailyTasks      []KPIDailyRow       `json:"daily_tasks"`
-	Projects        []KPIProjectRow     `json:"projects"`
-	ProjectTasks    []KPIProjectTaskRow `json:"project_tasks"`
+	// CreatedTickets = tiket yang dibuat oleh staf ini. Berguna untuk analyst
+	// yang membuat tiket (pelaporan/inisiasi) tapi tidak mengklaim/resolve.
+	CreatedTickets []KPITicketRow      `json:"created_tickets"`
+	DailyTasks     []KPIDailyRow       `json:"daily_tasks"`
+	Projects       []KPIProjectRow     `json:"projects"`
+	ProjectTasks   []KPIProjectTaskRow `json:"project_tasks"`
 }
 
 // GetStaffKPIDetail mengembalikan ringkasan + rincian pekerjaan per staf.
@@ -95,6 +98,7 @@ func (r *StatsRepository) GetStaffKPIDetail(ctx context.Context, from, to *time.
 			Staff:           s,
 			Tickets:         []KPITicketRow{},
 			AnalyzedTickets: []KPITicketRow{},
+			CreatedTickets:  []KPITicketRow{},
 			DailyTasks:      []KPIDailyRow{},
 			Projects:        []KPIProjectRow{},
 			ProjectTasks:    []KPIProjectTaskRow{},
@@ -196,6 +200,54 @@ func (r *StatsRepository) GetStaffKPIDetail(ctx context.Context, from, to *time.
 		}
 		aRows.Close()
 		if err := aRows.Err(); err != nil {
+			return nil, err
+		}
+
+		cRows, err := r.db.Query(ctx, `
+			SELECT
+				COALESCE(t.ticket_code, t.id::text),
+				t.title,
+				COALESCE(c.name, '-'),
+				t.priority::text,
+				t.status::text,
+				COALESCE(creator.name, '-'),
+				COALESCE(updater.name, '-'),
+				t.claimed_at,
+				t.last_resolved_at,
+				COALESCE(EXTRACT(EPOCH FROM (t.last_resolved_at - t.claimed_at)) / 60, 0),
+				COALESCE(
+					t.last_resolved_at <= t.claimed_at + (sr.resolution_time_minutes || ' minutes')::interval,
+					false
+				)
+			FROM tickets t
+			LEFT JOIN categories c ON c.id = t.category_id
+			LEFT JOIN sla_rules sr ON sr.category_id = t.category_id AND sr.priority = t.priority
+			LEFT JOIN users creator ON creator.id = t.created_by
+			LEFT JOIN users updater ON updater.id = t.updated_by
+			WHERE t.created_by = $1::uuid
+				AND t.ticket_type = 'regular'
+				AND t.deleted_at IS NULL
+				AND t.created_at >= COALESCE($2, '-infinity'::timestamptz)
+				AND t.created_at <= COALESCE($3, 'infinity'::timestamptz)
+			ORDER BY t.created_at ASC
+		`, s.StaffID, from, to)
+		if err != nil {
+			return nil, err
+		}
+		for cRows.Next() {
+			var tr KPITicketRow
+			if err := cRows.Scan(
+				&tr.TicketCode, &tr.Title, &tr.CategoryName, &tr.Priority, &tr.Status,
+				&tr.CreatedByName, &tr.UpdatedByName,
+				&tr.ClaimedAt, &tr.ResolvedAt, &tr.Minutes, &tr.SLACompliant,
+			); err != nil {
+				cRows.Close()
+				return nil, err
+			}
+			detail.CreatedTickets = append(detail.CreatedTickets, tr)
+		}
+		cRows.Close()
+		if err := cRows.Err(); err != nil {
 			return nil, err
 		}
 

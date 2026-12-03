@@ -7,6 +7,7 @@ type CommentType string
 const (
 	CommentTypeResolveNote     CommentType = "resolve_note"
 	CommentTypeReopenNote      CommentType = "reopen_note"
+	CommentTypeReviewNote      CommentType = "review_note"
 	CommentTypeGeneralComment  CommentType = "general_comment"
 )
 

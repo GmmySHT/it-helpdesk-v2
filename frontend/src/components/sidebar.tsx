@@ -65,6 +65,12 @@ const NAV_ITEMS: NavItem[] = [
     visibleForRoles: ["it_support", "analyst", "programmer", "devops", "leader", "admin"],
   },
   {
+    label: "Booking Ruangan",
+    href: "/rooms",
+    icon: "calendar",
+    group: "Operasional",
+  },
+  {
     label: "Aset IT",
     href: "/asset",
     icon: "box",
@@ -171,6 +177,7 @@ const ICONS = {
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   tag: '<path d="M20.6 13.6 12 22.2 2 12.2V3h9.2l9.4 9.4a1.5 1.5 0 0 1 0 2.2z"/><circle cx="7" cy="7" r="1.4"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 13 9 5 9-5M3 17l9 5 9-5"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
 } as const;
 
 type IconName = keyof typeof ICONS;

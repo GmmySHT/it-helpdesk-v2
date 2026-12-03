@@ -80,6 +80,28 @@ func (r *TicketRepository) Create(ctx context.Context, t *model.Ticket) error {
 		return err
 	}
 
+	// Penugasan utama (assigned_to) dicatat juga di ticket_assignees supaya
+	// daftar assignee selalu lengkap, termasuk untuk tiket yang dibuat
+	// langsung dengan assigned_to.
+	if t.AssignedTo != nil && *t.AssignedTo != "" {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO ticket_assignees (ticket_id, user_id, assigned_by, assigned_at)
+			VALUES ($1, $2, $3, COALESCE($4, NOW()))
+			ON CONFLICT (ticket_id, user_id) DO NOTHING
+		`, t.ID, *t.AssignedTo, t.AssignedBy, t.AssignedAt); err != nil {
+			return err
+		}
+	}
+	for _, a := range t.Assignees {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO ticket_assignees (ticket_id, user_id, assigned_by, assigned_at)
+			VALUES ($1, $2, $3, NOW())
+			ON CONFLICT (ticket_id, user_id) DO NOTHING
+		`, t.ID, a.UserID, t.AssignedBy); err != nil {
+			return err
+		}
+	}
+
 	return tx.Commit(ctx)
 }
 
@@ -148,7 +170,8 @@ func (f TicketFilter) buildFilterClause(startIdx int) (string, []interface{}) {
 	}
 	if f.AssigneeID != "" {
 		idx++
-		clause += " AND (t.claimed_by = $" + itoa(idx) + " OR t.assigned_to = $" + itoa(idx) + ")"
+		clause += " AND (t.claimed_by = $" + itoa(idx) + " OR t.assigned_to = $" + itoa(idx) +
+			" OR EXISTS (SELECT 1 FROM ticket_assignees ta WHERE ta.ticket_id = t.id AND ta.user_id = $" + itoa(idx) + "))"
 		args = append(args, f.AssigneeID)
 	}
 	if f.AtRisk {
@@ -199,7 +222,46 @@ func (r *TicketRepository) queryTickets(ctx context.Context, query string, args 
 		}
 		tickets = append(tickets, t)
 	}
-	return tickets, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(tickets) > 0 {
+		r.attachAssignees(ctx, tickets)
+	}
+	return tickets, nil
+}
+
+// attachAssignees mengisi Ticket.Assignees untuk sekumpulan tiket dalam satu
+// query (hindari N+1). Kalau query gagal, daftar assignee dibiarkan kosong —
+// informasi penugasan utama (assigned_to) tetap ada, jadi UI tidak rusak.
+func (r *TicketRepository) attachAssignees(ctx context.Context, tickets []model.Ticket) {
+	ids := make([]string, 0, len(tickets))
+	for i := range tickets {
+		ids = append(ids, tickets[i].ID)
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT ta.ticket_id, ta.user_id, COALESCE(u.name, ''), ta.assigned_by, ta.assigned_at
+		FROM ticket_assignees ta
+		LEFT JOIN users u ON u.id = ta.user_id
+		WHERE ta.ticket_id = ANY($1::uuid[])
+		ORDER BY ta.assigned_at ASC
+	`, ids)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	byTicket := map[string][]model.TicketAssignee{}
+	for rows.Next() {
+		var ticketID string
+		var a model.TicketAssignee
+		if err := rows.Scan(&ticketID, &a.UserID, &a.Name, &a.AssignedBy, &a.AssignedAt); err != nil {
+			return
+		}
+		byTicket[ticketID] = append(byTicket[ticketID], a)
+	}
+	for i := range tickets {
+		tickets[i].Assignees = byTicket[tickets[i].ID]
+	}
 }
 
 // ListForUser returns tickets created by OR for the user (untuk role user biasa).
@@ -241,6 +303,9 @@ func (r *TicketRepository) FindByID(ctx context.Context, id string) (*model.Tick
 		}
 		return nil, err
 	}
+	one := []model.Ticket{t}
+	r.attachAssignees(ctx, one)
+	t.Assignees = one[0].Assignees
 	return &t, nil
 }
 
@@ -278,6 +343,77 @@ func (r *TicketRepository) HasApprovedAnalysis(ctx context.Context, ticketID str
 // mendapati RowsAffected = 0 dan kita kembalikan ErrTicketAlreadyClaimed.
 // Ini jauh lebih aman dibanding SELECT dulu baru UPDATE terpisah, karena
 // antara SELECT dan UPDATE ada celah waktu yang bisa diselip request lain.
+// SetAssignees mengganti daftar penugasan tiket (maks 2 orang). Penugasan
+// pertama jadi assigned_to, sisanya masuk ticket_assignees. Slice kosong
+// berarti tiket dikembalikan ke kondisi terbuka (tanpa assigned_to).
+func (r *TicketRepository) SetAssignees(ctx context.Context, ticketID, actorID string, userIDs ...*string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	unique := make([]string, 0, len(userIDs))
+	seen := map[string]bool{}
+	for _, id := range userIDs {
+		if id == nil || *id == "" || seen[*id] {
+			continue
+		}
+		seen[*id] = true
+		unique = append(unique, *id)
+	}
+	if len(unique) > 2 {
+		unique = unique[:2]
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM ticket_assignees WHERE ticket_id = $1`, ticketID); err != nil {
+		return err
+	}
+
+	var primary *string
+	if len(unique) > 0 {
+		primary = &unique[0]
+		assignedAt := time.Now()
+		if _, err := tx.Exec(ctx, `
+			UPDATE tickets SET assigned_to = $2, assigned_by = $3, assigned_at = $4
+			WHERE id = $1
+		`, ticketID, primary, actorID, assignedAt); err != nil {
+			return err
+		}
+		for _, uid := range unique {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO ticket_assignees (ticket_id, user_id, assigned_by, assigned_at)
+				VALUES ($1, $2, $3, NOW())
+				ON CONFLICT (ticket_id, user_id) DO NOTHING
+			`, ticketID, uid, actorID); err != nil {
+				return err
+			}
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `
+			UPDATE tickets SET assigned_to = NULL, assigned_by = NULL, assigned_at = NULL
+			WHERE id = $1
+		`, ticketID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// IsAssignee mencocokkan user dengan penugasan utama MAUPUN daftar assignee
+// tambahan — dipakai agar staf kedua tetap boleh mengklaim tiket.
+func (r *TicketRepository) IsAssignee(ctx context.Context, ticketID, userID string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM tickets WHERE id = $1 AND assigned_to = $2
+			UNION ALL
+			SELECT 1 FROM ticket_assignees WHERE ticket_id = $1 AND user_id = $2
+		)
+	`, ticketID, userID).Scan(&ok)
+	return ok, err
+}
+
 // Claim TIDAK LAGI menyentuh kolom sla_deadline — deadline sudah ditentukan
 // sejak tiket dibuat (lihat TicketService.Create), jadi claim tidak boleh
 // menggeser/reset deadline itu. Kalau di-reset tiap claim, deadline jadi
@@ -293,7 +429,8 @@ func (r *TicketRepository) Claim(ctx context.Context, ticketID, claimedBy string
 			assigned_to = $3
 		WHERE id = $4
 			AND status IN ('unassigned', 'assigned')
-			AND (assigned_to IS NULL OR assigned_to = $1)
+			AND (assigned_to IS NULL OR assigned_to = $1
+				OR EXISTS (SELECT 1 FROM ticket_assignees ta WHERE ta.ticket_id = $4 AND ta.user_id = $1))
 	`
 	tag, err := r.db.Exec(ctx, query, claimedBy, claimType, assignedTo, ticketID)
 	if err != nil {

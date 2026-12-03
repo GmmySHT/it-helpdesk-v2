@@ -93,6 +93,7 @@ export function TicketsContent() {
   const [categoryId, setCategoryId] = useState("");
   const [priority, setPriority] = useState<"low" | "medium" | "high" | "urgent">("medium");
   const [assignedTo, setAssignedTo] = useState("");
+  const [assignedTo2, setAssignedTo2] = useState("");
   const [createdFor, setCreatedFor] = useState("");
   const [deadline, setDeadline] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -173,6 +174,7 @@ export function TicketsContent() {
         category_id: categoryId,
         priority,
         assigned_to: assignedTo || undefined,
+        assigned_to_2: assignedTo2 || undefined,
         created_for: createdFor || undefined,
         deadline: deadline ? new Date(deadline).toISOString() : undefined,
       });
@@ -181,6 +183,7 @@ export function TicketsContent() {
       setCategoryId("");
       setPriority("medium");
       setAssignedTo("");
+      setAssignedTo2("");
       setCreatedFor("");
       setDeadline("");
       setShowForm(false);
@@ -352,6 +355,30 @@ export function TicketsContent() {
                     </option>
                   ))}
                 </select>
+                {assignedTo && (
+                  <>
+                    <label className={labelClass + " mt-4"}>
+                      Staf kedua (opsional)
+                    </label>
+                    <select
+                      value={assignedTo2}
+                      onChange={(e) => setAssignedTo2(e.target.value)}
+                      className={inputClass}
+                    >
+                      <option value="">-- Cukup satu staf --</option>
+                      {staff
+                        .filter((s) => s.id !== assignedTo)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-text-muted/60">
+                      Maksimal 2 staf per tiket. Keduanya bisa mengklaim tiket.
+                    </p>
+                  </>
+                )}
               </div>
             )}
 

@@ -931,7 +931,7 @@ func (r *ProjectRepository) ListDueProjectTasks(ctx context.Context, now time.Ti
 		       OR (k.due_date < CURRENT_DATE AND (k.due_reminder_sent_at IS NULL
 		           OR k.due_reminder_sent_at < k.due_date::timestamptz)))
 		ORDER BY k.due_date ASC
-	`, now)
+	`)
 	if err != nil {
 		return nil, err
 	}

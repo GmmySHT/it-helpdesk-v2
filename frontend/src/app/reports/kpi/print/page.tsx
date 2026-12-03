@@ -306,9 +306,15 @@ function StaffSection({
   const s = detail.staff;
   const tickets = detail.tickets || [];
   const analyzed = detail.analyzed_tickets || [];
+  const created = detail.created_tickets || [];
   const dailies = detail.daily_tasks || [];
   const projects = detail.projects || [];
   const projectTasks = detail.project_tasks || [];
+  // A. Rincian Tiket: tiket dikerjakan + tiket dibuat analis (dedupe by ticket_code).
+  const ticketMap = new Map<string, KPITicketRow>();
+  for (const t of tickets) ticketMap.set(t.ticket_code, t);
+  for (const t of created) if (!ticketMap.has(t.ticket_code)) ticketMap.set(t.ticket_code, t);
+  const allTickets = Array.from(ticketMap.values());
 
   const periode =
     period.from && period.to
@@ -339,7 +345,7 @@ function StaffSection({
           </tr>
           <tr>
             <td className="py-1 font-semibold">Lampiran</td>
-            <td className="py-1">{tickets.length + analyzed.length + dailies.length} item</td>
+            <td className="py-1">{allTickets.length + analyzed.length + dailies.length} item</td>
             <td className="py-1 font-semibold">Tanggal</td>
             <td className="py-1">{new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "long", year: "numeric" })}</td>
           </tr>
@@ -451,9 +457,9 @@ function StaffSection({
 
       {/* Rincian tiket */}
       <h2 className="mb-1.5 text-sm font-bold uppercase tracking-wide">
-        A. Rincian Tiket ({tickets.length})
+        A. Rincian Tiket ({allTickets.length})
       </h2>
-      {tickets.length === 0 ? (
+      {allTickets.length === 0 ? (
         <p className="mb-5 border border-neutral-300 px-3 py-2 text-sm text-neutral-600">
           Tidak ada tiket pada periode ini.
         </p>
@@ -474,7 +480,7 @@ function StaffSection({
             </tr>
           </thead>
           <tbody>
-            {tickets.map((t: KPITicketRow, i: number) => (
+            {allTickets.map((t: KPITicketRow, i: number) => (
               <tr key={`${t.ticket_code}-${i}`}>
                 <td className="border border-neutral-300 px-2 py-1.5">{i + 1}</td>
                 <td className="border border-neutral-300 px-2 py-1.5 font-[family-name:var(--font-display)]">

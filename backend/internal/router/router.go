@@ -116,6 +116,10 @@ func New(db *pgxpool.Pool, simrsDB *pgxpool.Pool, hub *ws.Hub, opts Options) (ht
 	dailyTaskRepo := repository.NewDailyTaskRepository(db)
 	dailyTaskHandler := handler.NewDailyTaskHandler(dailyTaskRepo, repository.NewDailyTaskAttachmentRepository(db))
 
+	// Booking / jadwal ruangan — seluruh user bisa booking, semua bisa lihat jadwal.
+	roomRepo := repository.NewRoomRepository(db)
+	roomHandler := handler.NewRoomHandler(roomRepo)
+
 	// Laporan KPI gabungan (tiket + daily task) beserta ekspor CSV.
 	kpiHandler := handler.NewKPIHandler(statsRepo)
 
@@ -192,6 +196,7 @@ func New(db *pgxpool.Pool, simrsDB *pgxpool.Pool, hub *ws.Hub, opts Options) (ht
 			r.Post("/tickets/{id}/close", ticketHandler.Close)
 			r.Post("/tickets/{id}/reopen", ticketHandler.Reopen)
 			r.Post("/tickets/{id}/reassign", ticketHandler.Reassign)
+			r.Post("/tickets/{id}/assignees", ticketHandler.SetAssignees)
 			r.Post("/tickets/{id}/approve", ticketHandler.Approve)
 			r.Post("/tickets/{id}/reject", ticketHandler.Reject)
 			r.Patch("/tickets/{id}/deadline", ticketHandler.UpdateDeadline)
@@ -349,6 +354,15 @@ func New(db *pgxpool.Pool, simrsDB *pgxpool.Pool, hub *ws.Hub, opts Options) (ht
 				r.Post("/daily-tasks/{id}/attachments", dailyTaskHandler.UploadAttachments)
 				r.Delete("/daily-tasks/{id}/attachments/{attId}", dailyTaskHandler.DeleteAttachment)
 			})
+
+			// Booking ruangan — semua user terautentikasi bisa lihat & booking.
+			r.Get("/rooms", roomHandler.ListRooms)
+			r.Post("/rooms", roomHandler.CreateRoom)
+			r.Put("/rooms/{id}", roomHandler.UpdateRoom)
+			r.Delete("/rooms/{id}", roomHandler.DeleteRoom)
+			r.Get("/room-bookings", roomHandler.ListBookings)
+			r.Post("/room-bookings", roomHandler.CreateBooking)
+			r.Delete("/room-bookings/{id}", roomHandler.CancelBooking)
 
 			r.Post("/tickets/{id}/rating", ratingHandler.Create)
 			r.Get("/tickets/{id}/rating", ratingHandler.GetByTicket)

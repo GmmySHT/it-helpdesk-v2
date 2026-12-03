@@ -23,6 +23,7 @@ import {
   reopenTicket,
   reassignTicket,
   approveTicket,
+  setTicketAssignees,
   rejectTicket,
   updateTicketDeadline,
   updateTicketDetails,
@@ -71,6 +72,8 @@ export default function TicketDetailPage() {
 
   const [resolveMessage, setResolveMessage] = useState("");
   const [resolveFiles, setResolveFiles] = useState<File[]>([]);
+  const [reviewMessage, setReviewMessage] = useState("");
+  const [reviewFiles, setReviewFiles] = useState<File[]>([]);
   const [reopenReason, setReopenReason] = useState("");
   const [reassignStaffId, setReassignStaffId] = useState("");
   const [reassignReason, setReassignReason] = useState("");
@@ -81,7 +84,12 @@ export default function TicketDetailPage() {
   const [ratingSubmitting, setRatingSubmitting] = useState(false);
 
   const [approveStaffId, setApproveStaffId] = useState("");
+  const [approveStaffId2, setApproveStaffId2] = useState("");
   const [approveDeadline, setApproveDeadline] = useState("");
+  // Panel penugasan tim (maks 2 staf) untuk leader/admin.
+  const [assigneeIds, setAssigneeIds] = useState<string[]>([]);
+  const [assigneeSaving, setAssigneeSaving] = useState(false);
+  const [assigneeMsg, setAssigneeMsg] = useState("");
   const [rejectReason, setRejectReason] = useState("");
 
   const [showEditDeadline, setShowEditDeadline] = useState(false);
@@ -134,6 +142,7 @@ export default function TicketDetailPage() {
     try {
       const data = await getTicket(token, ticketId);
       setTicket(data);
+      setAssigneeIds((data.assignees || []).map((a) => a.user_id));
       setAnalysisNotes(data.analysis_notes || "");
       setAnalysisRequired(
         data.analysis_approval_required === null || data.analysis_approval_required === undefined
@@ -296,9 +305,13 @@ export default function TicketDetailPage() {
     runAction(() => resolveTicket(token, ticketId, resolveMessage, resolveFiles));
   }
 
-  function handleClose() {
+  function handleClose(e: FormEvent) {
+    e.preventDefault();
     if (!token) return;
-    runAction(() => closeTicket(token, ticketId));
+    const plainText = reviewMessage.replace(/<[^>]*>/g, "").trim();
+    runAction(() =>
+      closeTicket(token, ticketId, plainText ? reviewMessage : "", reviewFiles)
+    );
   }
 
   function handleReopen(e: FormEvent) {
@@ -315,6 +328,22 @@ export default function TicketDetailPage() {
     );
   }
 
+  async function handleSaveAssignees(next: string[]) {
+    if (!token) return;
+    setAssigneeSaving(true);
+    setAssigneeMsg("");
+    try {
+      const updated = await setTicketAssignees(token, ticketId, next);
+      setTicket(updated);
+      setAssigneeIds((updated.assignees || []).map((a) => a.user_id));
+      setAssigneeMsg("Penugasan disimpan.");
+    } catch (err) {
+      setAssigneeMsg(err instanceof Error ? err.message : "Gagal menyimpan penugasan");
+    } finally {
+      setAssigneeSaving(false);
+    }
+  }
+
   function handleApprove(e: FormEvent) {
     e.preventDefault();
     if (!token) return;
@@ -323,7 +352,8 @@ export default function TicketDetailPage() {
         token,
         ticketId,
         approveStaffId || undefined,
-        approveDeadline ? new Date(approveDeadline).toISOString() : undefined
+        approveDeadline ? new Date(approveDeadline).toISOString() : undefined,
+        approveStaffId2 || undefined
       )
     );
   }
@@ -383,12 +413,21 @@ export default function TicketDetailPage() {
   const canClaim =
     canEditTicket(user.role) &&
     (ticket.status === "unassigned" ||
-      (ticket.status === "assigned" && ticket.assigned_to === user.id));
+      (ticket.status === "assigned" &&
+        (ticket.assigned_to === user.id ||
+          (ticket.assignees || []).some((a) => a.user_id === user.id))));
   const canResolve =
     ticket.status === "claimed" && ticket.claimed_by === user.id;
   const canReassign = isLeaderOrAdmin && ticket.status === "claimed";
-  const canReview = isLeaderOrAdmin && ticket.status === "resolved";
+  // Analyst bisa review (close/reopen) sebagai QA — sama seperti leader.
+  // Approve/reject pending_approval tetap leader/admin.
+  const canReview = (isLeaderOrAdmin || user.role === "analyst") && ticket.status === "resolved";
   const canApprove = isLeaderOrAdmin && ticket.status === "pending_approval";
+  // Leader bisa mengatur tim pengerja (maks 2) selama tiket belum selesai.
+  const canManageAssignees =
+    isLeaderOrAdmin &&
+    ticket.status !== "closed" &&
+    ticket.status !== "pending_approval";
 
   return (
     <div className="relative z-0 flex h-screen bg-transparent font-[family-name:var(--font-body)]">
@@ -740,13 +779,43 @@ export default function TicketDetailPage() {
 
           {canReview && (
             <div className="space-y-3">
-              <button
-                onClick={handleClose}
-                disabled={actionLoading}
-                className="w-full rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-card transition-all duration-150 hover:bg-accent/80 disabled:opacity-50"
+              <form
+                onSubmit={handleClose}
+                className="rounded-md border border-accent/30 bg-accent/5 p-4"
               >
-                {actionLoading ? "Memproses..." : "Sudah Sesuai → Close Tiket"}
-              </button>
+                <h3 className="mb-3 font-[family-name:var(--font-display)] text-xs font-semibold uppercase tracking-wide text-text-primary">
+                  Review Sesuai → Close Tiket
+                </h3>
+                <div className="mb-3">
+                  <RichTextEditor
+                    value={reviewMessage}
+                    onChange={setReviewMessage}
+                    placeholder="Catatan review (opsional)..."
+                  />
+                </div>
+                <div className="mb-4">
+                  <label className="mb-1.5 block text-xs font-medium text-text-muted">
+                    Lampiran bukti review (opsional)
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={(e) => setReviewFiles(Array.from(e.target.files || []))}
+                    className="w-full text-sm text-text-secondary file:mr-3 file:rounded-md file:border-0 file:bg-accent/20 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-accent hover:file:bg-accent/30"
+                  />
+                  {reviewFiles.length > 0 && (
+                    <p className="mt-1 text-[11px] text-text-muted">{reviewFiles.length} file dipilih</p>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  disabled={actionLoading}
+                  className="w-full rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-card transition-all duration-150 hover:bg-accent/80 disabled:opacity-50"
+                >
+                  {actionLoading ? "Memproses..." : "Sudah Sesuai → Close Tiket"}
+                </button>
+              </form>
 
               <form
                 onSubmit={handleReopen}
@@ -801,9 +870,22 @@ export default function TicketDetailPage() {
                           <p className={`comment-user-name user-${userColorIndex}`}>
                             {c.user_name}
                           </p>
-                          <span className="comment-timestamp">
-                            {new Date(c.created_at).toLocaleString("id-ID")}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            {c.comment_type !== "general_comment" && (
+                              <span className="rounded bg-card-hover px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-text-muted">
+                                {c.comment_type === "resolve_note"
+                                  ? "Resolve"
+                                  : c.comment_type === "reopen_note"
+                                  ? "Reopen"
+                                  : c.comment_type === "review_note"
+                                  ? "Review"
+                                  : c.comment_type}
+                              </span>
+                            )}
+                            <span className="comment-timestamp">
+                              {new Date(c.created_at).toLocaleString("id-ID")}
+                            </span>
+                          </div>
                         </div>
                         <div
                           className="comment-message"
@@ -1044,12 +1126,24 @@ export default function TicketDetailPage() {
                   <dd className="text-text-primary">{ticket.created_for_name}</dd>
                 </div>
               )}
-              {ticket.assigned_to_name && (
+              {(ticket.assigned_to_name || (ticket.assignees || []).length > 0) && (
                 <div>
                   <dt className="mb-0.5 uppercase tracking-wide text-text-muted/60">
                     Ditugaskan Ke
                   </dt>
-                  <dd className="text-text-primary">{ticket.assigned_to_name}</dd>
+                  <dd className="space-y-1 text-text-primary">
+                    {(ticket.assignees && ticket.assignees.length > 0
+                      ? ticket.assignees.map((a) => ({ id: a.user_id, name: a.name || "-" }))
+                      : [{ id: ticket.assigned_to || "", name: ticket.assigned_to_name || "-" }]
+                    ).map((a, idx) => (
+                      <span key={a.id || idx} className="flex items-center gap-1.5">
+                        <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-border text-[9px] text-text-primary">
+                          {idx + 1}
+                        </span>
+                        {a.name}
+                      </span>
+                    ))}
+                  </dd>
                   {ticket.assigned_at && (
                     <dd className="text-[10px] text-text-muted/60">
                       {new Date(ticket.assigned_at).toLocaleString("id-ID")}
@@ -1111,6 +1205,65 @@ export default function TicketDetailPage() {
               </div>
             </dl>
           </div>
+          {canManageAssignees && (
+            <div className="mt-6 rounded-lg border border-border bg-card p-6">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="font-[family-name:var(--font-display)] text-xs font-semibold uppercase tracking-wide text-text-primary">
+                  Tim Pengerja
+                </h3>
+                <span className="text-[11px] text-text-muted/60">
+                  {assigneeIds.length}/2 staf
+                </span>
+              </div>
+              <div className="space-y-3">
+                {[0, 1].map((slot) => (
+                  <div key={slot}>
+                    <label className="mb-1 block text-[11px] uppercase tracking-wide text-text-muted">
+                      {slot === 0 ? "Staf utama" : "Staf kedua (opsional)"}
+                    </label>
+                    <select
+                      value={assigneeIds[slot] || ""}
+                      onChange={(e) => {
+                        const next = [...assigneeIds];
+                        if (e.target.value) next[slot] = e.target.value;
+                        else next.splice(slot, 1);
+                        // Buang duplikat & sisakan 2 slot terisi berurutan.
+                        const cleaned: string[] = [];
+                        for (const id of next) {
+                          if (id && !cleaned.includes(id)) cleaned.push(id);
+                        }
+                        setAssigneeIds(cleaned.slice(0, 2));
+                      }}
+                      className={inputClass}
+                    >
+                      <option value="">
+                        {slot === 0 ? "-- Belum ditugaskan --" : "-- Kosong --"}
+                      </option>
+                      {staff
+                        .filter((s) => !assigneeIds.includes(s.id) || assigneeIds[slot] === s.id)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSaveAssignees(assigneeIds)}
+                disabled={assigneeSaving}
+                className="mt-4 w-full rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-card transition-all duration-150 hover:bg-accent/80 disabled:opacity-50"
+              >
+                {assigneeSaving ? "Menyimpan..." : "Simpan Tim Pengerja"}
+              </button>
+              {assigneeMsg && (
+                <p className="mt-2 text-[11px] text-text-muted">{assigneeMsg}</p>
+              )}
+            </div>
+          )}
+
           {(canApprove || canClaim) && (
           <div className="mt-6 rounded-lg border border-border bg-card p-6 lg:sticky lg:top-[calc(100vh-400px)]">
             {/* Actions Moved to Right Panel */}
@@ -1123,6 +1276,15 @@ export default function TicketDetailPage() {
                       <option value="">-- Biarkan terbuka (unassigned) --</option>
                       {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                     </select>
+                    {approveStaffId && (
+                      <>
+                        <select value={approveStaffId2} onChange={(e) => setApproveStaffId2(e.target.value)} className={`${inputClass} mb-3`}>
+                          <option value="">-- Cukup satu staf --</option>
+                          {staff.filter((s) => s.id !== approveStaffId).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                        </select>
+                        <p className="mb-3 -mt-1 text-[11px] text-text-muted/60">Maksimal 2 staf. Keduanya bisa mengklaim tiket ini.</p>
+                      </>
+                    )}
                     <div className="mb-3">
                       <label className="mb-1 block text-[11px] uppercase tracking-wide text-text-muted">Deadline (opsional)</label>
                       <input type="datetime-local" value={approveDeadline} onChange={(e) => setApproveDeadline(e.target.value)} className={inputClass} />

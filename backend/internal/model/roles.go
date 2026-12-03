@@ -55,6 +55,13 @@ func CanClaimTicket(role UserRole) bool {
 	return IsTechnicalStaff(role) || IsSupervisor(role)
 }
 
+// CanReviewTicket: supervisor + analyst. Analyst bertindak sebagai QA —
+// boleh close/reopen tiket resolved. Approve/reject pending_approval tetap
+// supervisor saja (keputusan bisnis), jadi jangan pakai helper ini untuk itu.
+func CanReviewTicket(role UserRole) bool {
+	return IsSupervisor(role) || role == RoleAnalyst
+}
+
 // CanEditTicketDetails: semua staf teknis + supervisor. Role dinamis lain
 // diizinkan juga SELAMA middleware RBAC modul "ticketing" level editor lolos
 // (lihat router). Fungsi ini hanya memblokir role yang jelas bukan pengedit.

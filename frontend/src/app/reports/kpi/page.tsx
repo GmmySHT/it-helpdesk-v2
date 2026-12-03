@@ -422,7 +422,7 @@ export default function KPIReportPage() {
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="overflow-hidden rounded-md border border-border bg-card">
               <p className="border-b border-border px-4 py-3 font-[family-name:var(--font-display)] text-xs uppercase tracking-wide text-text-muted">
-                Rincian Tiket Dianalisa
+                Rincian Tiket Dianalisa ({(detail?.details || []).reduce((n, d) => n + (d.analyzed_tickets?.length || 0), 0)})
               </p>
               {(detail?.details || []).every((d) => (d.analyzed_tickets?.length || 0) === 0) ? (
                 <p className="px-4 py-8 text-center text-xs text-text-muted">Belum ada tiket dianalisa.</p>
@@ -439,6 +439,34 @@ export default function KPIReportPage() {
                             <td className="px-3 py-2 font-mono text-accent">{t.ticket_code}</td>
                             <td className="px-3 py-2 text-text-primary">{t.title}</td>
                             <td className="px-3 py-2 text-text-secondary">{d.staff.staff_name}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            <div className="overflow-hidden rounded-md border border-border bg-card">
+              <p className="border-b border-border px-4 py-3 font-[family-name:var(--font-display)] text-xs uppercase tracking-wide text-text-muted">
+                Rincian Tiket Dibuat ({(detail?.details || []).reduce((n, d) => n + (d.created_tickets?.length || 0), 0)})
+              </p>
+              {(detail?.details || []).every((d) => (d.created_tickets?.length || 0) === 0) ? (
+                <p className="px-4 py-8 text-center text-xs text-text-muted">Belum ada tiket dibuat.</p>
+              ) : (
+                <div className="max-h-80 overflow-auto slim-scroll">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-card-hover text-[11px] uppercase text-text-muted">
+                      <tr><th className="px-3 py-2">Kode</th><th className="px-3 py-2">Judul</th><th className="px-3 py-2">Staf</th><th className="px-3 py-2">Status</th></tr>
+                    </thead>
+                    <tbody>
+                      {(detail?.details || []).flatMap((d) =>
+                        (d.created_tickets || []).map((t: KPITicketRow, i: number) => (
+                          <tr key={`${d.staff.staff_id}-c-${t.ticket_code}-${i}`} className="border-t border-border-subtle">
+                            <td className="px-3 py-2 font-mono text-accent">{t.ticket_code}</td>
+                            <td className="px-3 py-2 text-text-primary">{t.title}</td>
+                            <td className="px-3 py-2 text-text-secondary">{d.staff.staff_name}</td>
+                            <td className="px-3 py-2 text-text-muted">{t.status}</td>
                           </tr>
                         ))
                       )}

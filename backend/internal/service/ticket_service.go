@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,7 +22,7 @@ var ErrNotAssignedStaff = errors.New("tiket ini ditugaskan ke staf lain, kamu ti
 var ErrTicketNotClaimable = errors.New("tiket tidak dalam status yang bisa diklaim")
 var ErrNotClaimingStaff = errors.New("hanya staf yang mengklaim tiket ini yang bisa resolve")
 var ErrResolveNeedsAttachment = errors.New("resolve wajib menyertakan minimal 1 gambar bukti")
-var ErrOnlyLeaderCanReview = errors.New("hanya leader/admin yang boleh melakukan review (close/reopen)")
+var ErrOnlyLeaderCanReview = errors.New("hanya leader/admin/analyst yang boleh melakukan review (close/reopen)")
 var ErrReopenNeedsReason = errors.New("reopen wajib diisi alasan")
 var ErrOnlyLeaderCanReassign = errors.New("hanya leader/admin yang boleh melakukan reassign paksa")
 var ErrReassignNeedsReason = errors.New("reassign paksa wajib diisi alasan")
@@ -105,6 +106,10 @@ type CreateTicketInput struct {
 	// AssignedTo bersifat opsional. Kalau diisi, requester HARUS berperan leader/admin
 	// (sesuai flowchart: "Leader assign ke staf tertentu?").
 	AssignedTo    *string
+	// AssignedTo2 OPSIONAL — leader/admin/analyst bisa menugaskan tiket ke
+	// staf KEDUA sekaligus (maksimal 2 orang). Staf pertama tetap di
+	// assigned_to (penugasan utama); keduanya dicatat di ticket_assignees.
+	AssignedTo2   *string
 	RequesterRole model.UserRole
 
 	// CustomDeadline OPSIONAL — kalau leader/admin mengisi tanggal deadline
@@ -155,6 +160,13 @@ func (s *TicketService) Create(ctx context.Context, input CreateTicketInput) (*m
 	// Hanya tiket dari role 'user' biasa yang perlu approval
 	requiresApproval := model.IsReporter(input.RequesterRole)
 
+	// Kalau leader hanya mengisi staf kedua, jadikan dia penugasan utama
+	// supaya status tiket tetap 'assigned' (tidak ada tiket assigned tanpa
+	// assigned_to — alur claim lama bergantung pada kolom itu).
+	if input.AssignedTo == nil && input.AssignedTo2 != nil && *input.AssignedTo2 != "" {
+		input.AssignedTo, input.AssignedTo2 = input.AssignedTo2, nil
+	}
+
 	if requiresApproval {
 		ticket.Status = model.StatusPendingApproval
 	} else if input.AssignedTo != nil {
@@ -166,6 +178,9 @@ func (s *TicketService) Create(ctx context.Context, input CreateTicketInput) (*m
 		ticket.AssignedTo = input.AssignedTo
 		ticket.AssignedBy = &input.CreatedBy
 		ticket.AssignedAt = &now
+		if input.AssignedTo2 != nil && *input.AssignedTo2 != "" && *input.AssignedTo2 != *input.AssignedTo {
+			ticket.Assignees = []model.TicketAssignee{{UserID: *input.AssignedTo2}}
+		}
 	}
 
 	// SLA deadline dihitung SEJAK TIKET DIBUAT (bukan sejak diklaim seperti
@@ -229,6 +244,13 @@ func (s *TicketService) Create(ctx context.Context, input CreateTicketInput) (*m
 			"Tiket baru ditugaskan untukmu",
 			"Tiket \""+ticket.Title+"\" ditugaskan langsung kepadamu oleh leader.",
 		)
+		if input.AssignedTo2 != nil && *input.AssignedTo2 != "" && *input.AssignedTo2 != *input.AssignedTo {
+			s.notifier.Notify(ctx, *input.AssignedTo2, &ticket.ID,
+				"ticket_assigned",
+				"Tiket baru ditugaskan untukmu",
+				"Tiket \""+ticket.Title+"\" ditugaskan langsung kepadamu oleh leader.",
+			)
+		}
 	} else {
 		// Tiket dibiarkan terbuka (unassigned) — semua staff_it perlu tahu
 		// ada tiket baru yang bisa diklaim siapa saja, bukan cuma menunggu
@@ -302,11 +324,17 @@ func (s *TicketService) Claim(ctx context.Context, ticketID, userID string, role
 
 	switch ticket.Status {
 	case model.StatusAssigned:
-		if ticket.AssignedTo == nil || *ticket.AssignedTo != userID {
+		// Tiket boleh ditugaskan ke lebih dari satu staf (maks 2). Staf
+		// kedua tetap berhak mengklaim, bukan hanya assigned_to utama.
+		isAssignee, err := s.ticketRepo.IsAssignee(ctx, ticketID, userID)
+		if err != nil {
+			return nil, err
+		}
+		if !isAssignee {
 			return nil, ErrNotAssignedStaff
 		}
 		claimType = model.ClaimTypeAssigned
-		assignedTo = ticket.AssignedTo // tetap staf yang sama, tidak berubah
+		assignedTo = &userID
 	case model.StatusUnassigned:
 		claimType = model.ClaimTypeSelfClaimed
 	default:
@@ -460,9 +488,10 @@ func (s *TicketService) Resolve(ctx context.Context, input ResolveInput) (*model
 
 	resolverName := s.actorName(ctx, input.UserID)
 
-	// Leader/admin perlu tahu ada tiket menunggu review — inilah yang
-	// memicu langkah "Leader review hasil sesuai?" di flowchart.
-	reviewers, err := s.userRepo.ListByRoles(ctx, model.RoleLeader, model.RoleAdmin)
+	// Leader/admin dan analyst perlu tahu ada tiket menunggu review — analyst
+	// bertindak sebagai QA yang mengecek hasil kerja.
+	reviewers, err := s.userRepo.ListByRoles(ctx, model.RoleLeader, model.RoleAdmin, model.RoleAnalyst)
+
 	if err == nil {
 		for _, reviewer := range reviewers {
 			s.notifier.Notify(ctx, reviewer.ID, &updatedTicket.ID,
@@ -484,26 +513,78 @@ func (s *TicketService) Resolve(ctx context.Context, input ResolveInput) (*model
 	return updatedTicket, nil
 }
 
-// Close menandai tiket selesai secara final. Sesuai flowchart, hanya leader/admin
-// yang boleh close, dan hanya dari status 'resolved' (leader review dulu hasilnya).
-func (s *TicketService) Close(ctx context.Context, ticketID, userID string, role model.UserRole) (*model.Ticket, error) {
-	if err := s.assertRegular(ctx, ticketID); err != nil {
+type CloseInput struct {
+	TicketID       string
+	UserID         string
+	Role           model.UserRole
+	Message        string
+	AttachmentURLs []string
+}
+
+// Close menandai tiket selesai secara final. Hanya leader/admin/analyst (QA)
+// yang boleh close, dan hanya dari status 'resolved'. Reviewer bisa menyertakan
+// catatan/bukti review opsional; jika ada, disimpan sebagai comment review_note.
+func (s *TicketService) Close(ctx context.Context, input CloseInput) (*model.Ticket, error) {
+	if err := s.assertRegular(ctx, input.TicketID); err != nil {
 		return nil, err
 	}
-	if !model.IsSupervisor(role) {
+	if !model.CanReviewTicket(input.Role) {
 		return nil, ErrOnlyLeaderCanReview
 	}
-	if err := s.ticketRepo.Close(ctx, ticketID, userID); err != nil {
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE tickets
+		SET status = 'closed',
+			closed_by = $1,
+			closed_at = now()
+		WHERE id = $2 AND status = 'resolved'
+	`, input.UserID, input.TicketID)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, repository.ErrTicketNotResolvable
+	}
+
+	msg := strings.TrimSpace(input.Message)
+	if msg != "" || len(input.AttachmentURLs) > 0 {
+		if msg == "" {
+			msg = "Review ditutup dengan lampiran bukti."
+		}
+		var commentID string
+		err = tx.QueryRow(ctx, `
+			INSERT INTO ticket_comments (ticket_id, user_id, comment_type, message)
+			VALUES ($1, $2, 'review_note', $3)
+			RETURNING id
+		`, input.TicketID, input.UserID, msg).Scan(&commentID)
+		if err != nil {
+			return nil, err
+		}
+		for _, url := range input.AttachmentURLs {
+			if _, err = tx.Exec(ctx, `
+				INSERT INTO comment_attachments (comment_id, file_url, file_type)
+				VALUES ($1, $2, 'image')
+			`, commentID, url); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 
-	updatedTicket, err := s.ticketRepo.FindByID(ctx, ticketID)
+	updatedTicket, err := s.ticketRepo.FindByID(ctx, input.TicketID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Pelapor diberi tahu tiketnya sudah selesai, sekaligus jadi pengingat
-	// untuk kasih rating kepuasan (fitur yang sudah kita bangun sebelumnya).
 	s.notifier.Notify(ctx, updatedTicket.CreatedBy, &updatedTicket.ID,
 		"ticket_closed",
 		"Tiketmu sudah selesai",
@@ -586,7 +667,7 @@ type ReopenInput struct {
 // tidak mungkin ada reopen yang statusnya berubah tapi tidak tercatat di log,
 // atau sebaliknya.
 func (s *TicketService) Reopen(ctx context.Context, input ReopenInput) (*model.Ticket, error) {
-	if !model.IsSupervisor(input.RequesterRole) {
+	if !model.CanReviewTicket(input.RequesterRole) {
 		return nil, ErrOnlyLeaderCanReview
 	}
 	if input.Reason == "" {
@@ -741,6 +822,13 @@ func (s *TicketService) Reassign(ctx context.Context, input ReassignInput) (*mod
 		return nil, err
 	}
 
+	// Reassign paksa mengganti SELURUH tim pengerja dengan staf baru —
+	// rekan lama tidak lagi ditugaskan pada tiket ini. Dijalankan setelah
+	// commit supaya tidak berebut row lock dengan UPDATE di dalam tx.
+	if err := s.ticketRepo.SetAssignees(ctx, input.TicketID, input.ReassignedBy, &input.NewStaffID); err != nil {
+		return nil, err
+	}
+
 	s.notifier.Notify(ctx, input.NewStaffID, &input.TicketID,
 		"ticket_reassigned",
 		"Tiket dialihkan ke kamu",
@@ -750,6 +838,95 @@ func (s *TicketService) Reassign(ctx context.Context, input ReassignInput) (*mod
 	return s.ticketRepo.FindByID(ctx, input.TicketID)
 }
 
+var ErrTooManyAssignees = errors.New("tiket maksimal ditugaskan ke 2 staf")
+var ErrAssigneeMustBeStaff = errors.New("penugasan hanya untuk staf IT (bukan pelapor)")
+var ErrTicketClosedCannotAssign = errors.New("tiket yang sudah closed tidak bisa diubah penugasannya")
+
+// SetAssignees mengatur ulang daftar staf yang ditugaskan (maks 2). Dipakai
+// leader/admin dari halaman detail tiket untuk menambah/mengganti rekan
+// pengerja. Status ikut menyesuaikan: tiket 'unassigned' yang diberi
+// assignee menjadi 'assigned', dan sebaliknya bila semua assignee dilepas.
+func (s *TicketService) SetAssignees(ctx context.Context, ticketID, actorID string, role model.UserRole, userIDs []string) (*model.Ticket, error) {
+	if !model.IsSupervisor(role) {
+		return nil, ErrOnlyLeaderCanAssign
+	}
+	ticket, err := s.ticketRepo.FindByID(ctx, ticketID)
+	if err != nil {
+		return nil, err
+	}
+	if err := guardNotProject(ticket); err != nil {
+		return nil, err
+	}
+	if ticket.Status == model.StatusClosed {
+		return nil, ErrTicketClosedCannotAssign
+	}
+
+	// Dedupe + validasi per user: harus ada, aktif, dan berperan staf teknis.
+	unique := make([]string, 0, len(userIDs))
+	seen := map[string]bool{}
+	for _, id := range userIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		u, err := s.userRepo.FindByID(ctx, id)
+		if err != nil {
+			return nil, errors.New("staf yang dipilih tidak ditemukan")
+		}
+		if !u.IsActive {
+			return nil, errors.New("staf yang dipilih sedang nonaktif")
+		}
+		if !model.CanClaimTicket(u.Role) {
+			return nil, ErrAssigneeMustBeStaff
+		}
+		unique = append(unique, id)
+	}
+	if len(unique) > 2 {
+		return nil, ErrTooManyAssignees
+	}
+
+	before := map[string]bool{}
+	for _, a := range ticket.Assignees {
+		before[a.UserID] = true
+	}
+
+	ptrs := make([]*string, 0, len(unique))
+	for i := range unique {
+		ptrs = append(ptrs, &unique[i])
+	}
+	if err := s.ticketRepo.SetAssignees(ctx, ticketID, actorID, ptrs...); err != nil {
+		return nil, err
+	}
+
+	// Status mengikuti ada/tidaknya penugasan, tapi HANYA pada tahap awal
+	// (unassigned/assigned). Tiket yang sudah claimed/resolved tidak diubah.
+	switch {
+	case len(unique) > 0 && ticket.Status == model.StatusUnassigned:
+		if _, err := s.db.Exec(ctx, `UPDATE tickets SET status = 'assigned' WHERE id = $1 AND status = 'unassigned'`, ticketID); err != nil {
+			return nil, err
+		}
+	case len(unique) == 0 && ticket.Status == model.StatusAssigned:
+		if _, err := s.db.Exec(ctx, `UPDATE tickets SET status = 'unassigned' WHERE id = $1 AND status = 'assigned'`, ticketID); err != nil {
+			return nil, err
+		}
+	}
+
+	// Notifikasi hanya ke assignee BARU, supaya yang lama tidak menerima
+	// pemberitahuan berulang setiap kali daftar disimpan ulang.
+	for _, uid := range unique {
+		if before[uid] || uid == actorID {
+			continue
+		}
+		s.notifier.Notify(ctx, uid, &ticket.ID,
+			"ticket_assigned",
+			"Kamu ikut ditugaskan",
+			"Tiket \""+ticket.Title+"\" ditugaskan kepadamu oleh "+s.actorName(ctx, actorID)+".",
+		)
+	}
+
+	return s.ticketRepo.FindByID(ctx, ticketID)
+}
+
 type ApproveInput struct {
 	TicketID   string
 	ApproverID string
@@ -757,6 +934,8 @@ type ApproveInput struct {
 	// AssignedTo opsional — leader bisa langsung tunjuk staf tertentu saat
 	// menyetujui, atau biarkan kosong supaya tiket terbuka untuk siapa saja.
 	AssignedTo *string
+	// AssignedTo2 opsional — staf kedua yang ikut ditugaskan (maks 2).
+	AssignedTo2 *string
 	// CustomDeadline opsional — leader bisa isi/timpa deadline saat approve,
 	// misalnya baru pada tahap ini leader tahu kapan harus selesai.
 	CustomDeadline *time.Time
@@ -780,6 +959,10 @@ func (s *TicketService) Approve(ctx context.Context, input ApproveInput) (*model
 	}
 	if ticket.Status != model.StatusPendingApproval {
 		return nil, ErrTicketNotPendingApproval
+	}
+
+	if input.AssignedTo == nil && input.AssignedTo2 != nil && *input.AssignedTo2 != "" {
+		input.AssignedTo, input.AssignedTo2 = input.AssignedTo2, nil
 	}
 
 	newStatus := model.StatusUnassigned
@@ -807,6 +990,12 @@ func (s *TicketService) Approve(ctx context.Context, input ApproveInput) (*model
 		return nil, ErrTicketNotPendingApproval
 	}
 
+	// Catat penugasan (utama + kedua) ke ticket_assignees.
+	if err := s.ticketRepo.SetAssignees(ctx, input.TicketID, input.ApproverID,
+		input.AssignedTo, input.AssignedTo2); err != nil {
+		return nil, err
+	}
+
 	// Notifikasi setelah disetujui — polanya sama seperti saat tiket
 	// dibuat langsung oleh staf/leader (lihat Create).
 	if input.AssignedTo != nil {
@@ -815,6 +1004,13 @@ func (s *TicketService) Approve(ctx context.Context, input ApproveInput) (*model
 			"Tiket baru ditugaskan untukmu",
 			"Tiket \""+ticket.Title+"\" disetujui dan ditugaskan langsung kepadamu.",
 		)
+		if input.AssignedTo2 != nil && *input.AssignedTo2 != "" && *input.AssignedTo2 != *input.AssignedTo {
+			s.notifier.Notify(ctx, *input.AssignedTo2, &ticket.ID,
+				"ticket_assigned",
+				"Tiket baru ditugaskan untukmu",
+				"Tiket \""+ticket.Title+"\" disetujui dan ditugaskan langsung kepadamu.",
+			)
+		}
 	} else {
 		staffList, err := s.userRepo.ListByRoles(ctx, model.RoleITSupport, model.RoleAnalyst, model.RoleProgrammer, model.RoleDevOps)
 		if err == nil {

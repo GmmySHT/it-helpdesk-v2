@@ -71,6 +71,9 @@ export type Ticket = {
   created_at: string;
   // true kalau tiket sudah punya scan BAST bertanda tangan
   has_signoff?: boolean;
+  // Penugasan bisa lebih dari satu staf (maks 2). Elemen pertama sama
+  // dengan assigned_to; sisanya rekan pengerja.
+  assignees?: { user_id: string; name?: string; assigned_by?: string; assigned_at?: string }[];
 };
 
 type LoginResponse = {
@@ -432,6 +435,8 @@ export function createTicket(
     category_id: string;
     priority?: TicketPriority;
     assigned_to?: string;
+    // assigned_to_2 opsional — leader menugaskan 2 staf sekaligus.
+    assigned_to_2?: string;
     created_for?: string; // leader/admin membuat tiket atas nama user lain
     deadline?: string; // ISO datetime, opsional — hanya efektif kalau requester leader/admin
   }
@@ -556,14 +561,27 @@ export function approveTicket(
   token: string,
   id: string,
   assignedTo?: string,
-  deadline?: string
+  deadline?: string,
+  assignedTo2?: string
 ) {
   return request<Ticket>(
     `/tickets/${id}/approve`,
     {
       method: "POST",
-      body: JSON.stringify({ assigned_to: assignedTo, deadline }),
+      body: JSON.stringify({
+        assigned_to: assignedTo,
+        assigned_to_2: assignedTo2,
+        deadline,
+      }),
     },
+    token
+  );
+}
+
+export function setTicketAssignees(token: string, id: string, assignees: string[]) {
+  return request<Ticket>(
+    `/tickets/${id}/assignees`,
+    { method: "POST", body: JSON.stringify({ assignees }) },
     token
   );
 }
@@ -617,8 +635,20 @@ export function resolveTicket(
   return requestFormData<Ticket>(`/tickets/${id}/resolve`, formData, token);
 }
 
-export function closeTicket(token: string, id: string) {
-  return request<Ticket>(`/tickets/${id}/close`, { method: "POST" }, token);
+export function closeTicket(
+  token: string,
+  id: string,
+  message?: string,
+  files?: File[]
+) {
+  const hasPayload = Boolean((message && message.trim()) || (files && files.length > 0));
+  if (!hasPayload) {
+    return request<Ticket>(`/tickets/${id}/close`, { method: "POST" }, token);
+  }
+  const formData = new FormData();
+  formData.append("message", message?.trim() || "");
+  (files || []).forEach((file) => formData.append("files", file));
+  return requestFormData<Ticket>(`/tickets/${id}/close`, formData, token);
 }
 
 export function reopenTicket(token: string, id: string, reason: string) {
@@ -765,7 +795,7 @@ export type TicketComment = {
   ticket_id: string;
   user_id: string;
   user_name: string;
-  comment_type: "resolve_note" | "reopen_note" | "general_comment";
+  comment_type: "resolve_note" | "reopen_note" | "review_note" | "general_comment";
   message: string;
   created_at: string;
   attachments?: CommentAttachment[];
@@ -1636,6 +1666,7 @@ export type StaffKPIDetail = {
   staff: StaffKPI;
   tickets: KPITicketRow[];
   analyzed_tickets: KPITicketRow[];
+  created_tickets: KPITicketRow[];
   daily_tasks: KPIDailyRow[];
   projects: KPIProjectRow[];
   project_tasks: KPIProjectTaskRow[];
@@ -1956,4 +1987,72 @@ export async function fetchProjectProposalVersion(token: string, projectId: stri
     file_name: decodeURIComponent((res.headers.get("content-disposition") || "").match(/filename\*=UTF-8''([^;]+)/i)?.[1] || "proposal"),
     content_type: res.headers.get("content-type") || blob.type,
   };
+}
+
+
+// ─── Rooms & Bookings ─────────────────────────────────────
+export type Room = {
+  id: string;
+  name: string;
+  location?: string;
+  description?: string;
+  capacity?: number | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  is_occupied: boolean;
+  current_booking?: RoomBooking | null;
+  upcoming_bookings?: RoomBooking[];
+};
+
+export type RoomBooking = {
+  id: string;
+  room_id: string;
+  room_name?: string;
+  room_location?: string;
+  user_id: string;
+  user_name?: string;
+  title: string;
+  description?: string;
+  start_time: string;
+  end_time: string;
+  status: "active" | "cancelled";
+  created_at: string;
+  updated_at: string;
+};
+
+export async function listRooms(token: string, includeInactive = false): Promise<Room[]> {
+  const q = includeInactive ? "?include_inactive=1" : "";
+  const data = await request<Room[]>(`/rooms${q}`, {}, token);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function createRoom(token: string, data: {name:string;location?:string;description?:string;capacity?:number|null;is_active?:boolean}): Promise<Room> {
+  return request("/rooms", { method: "POST", body: JSON.stringify(data) }, token);
+}
+
+export async function updateRoom(token: string, id: string, data: Partial<{name:string;location:string;description:string;capacity:number|null;is_active:boolean}>): Promise<Room> {
+  return request(`/rooms/${id}`, { method: "PUT", body: JSON.stringify(data) }, token);
+}
+
+export async function deleteRoom(token: string, id: string) {
+  return request(`/rooms/${id}`, { method: "DELETE" }, token);
+}
+
+export async function listRoomBookings(token: string, params?: {room_id?:string;from?:string;to?:string}): Promise<RoomBooking[]> {
+  const sp = new URLSearchParams();
+  if (params?.room_id) sp.set("room_id", params.room_id);
+  if (params?.from) sp.set("from", params.from);
+  if (params?.to) sp.set("to", params.to);
+  const q = sp.toString() ? `?${sp.toString()}` : "";
+  const data = await request<RoomBooking[]>(`/room-bookings${q}`, {}, token);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function createRoomBooking(token: string, data: {room_id:string;title:string;description?:string;start_time:string;end_time:string}): Promise<RoomBooking> {
+  return request("/room-bookings", { method: "POST", body: JSON.stringify(data) }, token);
+}
+
+export async function cancelRoomBooking(token: string, id: string) {
+  return request(`/room-bookings/${id}`, { method: "DELETE" }, token);
 }

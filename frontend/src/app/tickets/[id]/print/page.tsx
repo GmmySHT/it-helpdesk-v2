@@ -159,6 +159,7 @@ export default function TicketPrintPage() {
   }
 
   const resolveNote = comments.find((c) => c.comment_type === "resolve_note");
+  const reviewNote = comments.find((c) => c.comment_type === "review_note");
   const reopenNotes = comments.filter((c) => c.comment_type === "reopen_note");
 
   return (
@@ -304,6 +305,26 @@ export default function TicketPrintPage() {
             </p>
           )}
         </section>
+
+        {reviewNote && (
+          <section className="mb-5">
+            <h2 className="mb-1.5 text-sm font-bold uppercase tracking-wide">
+              Catatan Review / Penutupan
+            </h2>
+            <div
+              className="print-rich border border-neutral-300 px-3 py-2 text-sm leading-relaxed"
+              dangerouslySetInnerHTML={{
+                __html: printReadyHtml(reviewNote.message || "") || "-",
+              }}
+            />
+            {reviewNote.attachments && reviewNote.attachments.length > 0 && (
+              <p className="mt-1 text-xs text-neutral-600">
+                Lampiran bukti review: {reviewNote.attachments.length} file
+                (tersimpan di sistem, tidak dicetak).
+              </p>
+            )}
+          </section>
+        )}
 
         {reopenNotes.length > 0 && (
           <section className="mb-5">

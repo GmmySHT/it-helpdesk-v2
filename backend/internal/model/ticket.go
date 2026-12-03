@@ -41,6 +41,15 @@ const (
 // Ticket merepresentasikan baris pada tabel tickets.
 // Field bertipe pointer (*string, *time.Time) menandakan kolom yang boleh NULL
 // di database — misalnya AssignedTo baru terisi kalau leader meng-assign tiket.
+// TicketAssignee satu baris pada tabel ticket_assignees — siapa yang
+// ditugaskan mengerjakan tiket, oleh siapa, dan kapan.
+type TicketAssignee struct {
+	UserID     string    `json:"user_id"`
+	Name       string    `json:"name"`
+	AssignedBy *string   `json:"assigned_by,omitempty"`
+	AssignedAt time.Time `json:"assigned_at"`
+}
+
 type Ticket struct {
 	ID          string         `json:"id"`
 	TicketCode  string         `json:"ticket_code"` // mis. SIMRS-00019
@@ -102,6 +111,11 @@ type Ticket struct {
 	DeletedReason *string    `json:"deleted_reason,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
+
+	// Assignees adalah daftar staf yang ditugaskan. Maksimal 2 orang; kolom
+	// assigned_to tetap menyimpan penugasan utama agar alur lama (filter,
+	// claim, notifikasi) tidak berubah.
+	Assignees []TicketAssignee `json:"assignees,omitempty"`
 
 	// HasSignoff menandai tiket sudah punya scan BAST bertanda tangan.
 	// Dihitung di query (EXISTS) supaya daftar tiket bisa menampilkan badge

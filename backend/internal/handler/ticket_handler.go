@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"strings"
 	"encoding/json"
 	"errors"
 	"mime/multipart"
@@ -30,6 +31,8 @@ type createTicketRequest struct {
 	CategoryID  string  `json:"category_id"`
 	Priority    string  `json:"priority,omitempty"`
 	AssignedTo  *string `json:"assigned_to,omitempty"`
+	// AssignedTo2 opsional — staf kedua yang ikut ditugaskan (maks 2 orang).
+	AssignedTo2 *string `json:"assigned_to_2,omitempty"`
 	CreatedFor  *string `json:"created_for,omitempty"`
 	// Deadline dikirim sebagai string RFC3339 (format ISO datetime standar
 	// yang otomatis dihasilkan oleh <input type="datetime-local"> di frontend
@@ -259,7 +262,46 @@ func (h *TicketHandler) Close(w http.ResponseWriter, r *http.Request) {
 	userID, _ := r.Context().Value(appmiddleware.ContextUserID).(string)
 	role, _ := r.Context().Value(appmiddleware.ContextRole).(model.UserRole)
 
-	ticket, err := h.ticketService.Close(r.Context(), id, userID, role)
+	var message string
+	var savedURLs []string
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(20 << 20); err != nil {
+			respondError(w, http.StatusBadRequest, "gagal membaca form upload, pastikan pakai multipart/form-data")
+			return
+		}
+		message = r.FormValue("message")
+		files := []*multipart.FileHeader{}
+		if r.MultipartForm != nil {
+			files = r.MultipartForm.File["files"]
+		}
+		if len(files) > 0 {
+			if err := os.MkdirAll(uploadDir, 0755); err != nil {
+				respondError(w, http.StatusInternalServerError, "gagal menyiapkan folder upload")
+				return
+			}
+			for _, fileHeader := range files {
+				url, err := saveUploadedFile(fileHeader)
+				if err != nil {
+					if errors.Is(err, ErrInvalidImage) || errors.Is(err, ErrImageTooLarge) {
+						respondError(w, http.StatusBadRequest, fileHeader.Filename+": "+err.Error())
+						return
+					}
+					respondInternal(w, err, "gagal menyimpan file")
+					return
+				}
+				savedURLs = append(savedURLs, url)
+			}
+		}
+	}
+
+	ticket, err := h.ticketService.Close(r.Context(), service.CloseInput{
+		TicketID:       id,
+		UserID:         userID,
+		Role:           role,
+		Message:        message,
+		AttachmentURLs: savedURLs,
+	})
 	if err != nil {
 		switch {
 		case errors.Is(err, repository.ErrTicketNotFound):
@@ -364,7 +406,8 @@ func (h *TicketHandler) Reassign(w http.ResponseWriter, r *http.Request) {
 }
 
 type approveRequest struct {
-	AssignedTo *string `json:"assigned_to,omitempty"`
+	AssignedTo  *string `json:"assigned_to,omitempty"`
+	AssignedTo2 *string `json:"assigned_to_2,omitempty"`
 	Deadline   *string `json:"deadline,omitempty"`
 }
 
@@ -393,6 +436,7 @@ func (h *TicketHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		ApproverID:     userID,
 		Role:           role,
 		AssignedTo:     req.AssignedTo,
+		AssignedTo2:    req.AssignedTo2,
 		CustomDeadline: customDeadline,
 	})
 	if err != nil {
@@ -409,6 +453,42 @@ func (h *TicketHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	respondJSON(w, http.StatusOK, ticket)
+}
+
+type setAssigneesRequest struct {
+	Assignees []string `json:"assignees"`
+}
+
+// SetAssignees menetapkan daftar staf pengerja tiket (maks 2 orang).
+// Hanya leader/admin — ini aksi penugasan, bukan klaim staf.
+func (h *TicketHandler) SetAssignees(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	userID, _ := r.Context().Value(appmiddleware.ContextUserID).(string)
+	role, _ := r.Context().Value(appmiddleware.ContextRole).(model.UserRole)
+
+	var req setAssigneesRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "body request tidak valid")
+		return
+	}
+
+	ticket, err := h.ticketService.SetAssignees(r.Context(), id, userID, role, req.Assignees)
+	if err != nil {
+		switch {
+		case errors.Is(err, repository.ErrTicketNotFound):
+			respondError(w, http.StatusNotFound, "tiket tidak ditemukan")
+		case errors.Is(err, service.ErrOnlyLeaderCanAssign):
+			respondError(w, http.StatusForbidden, err.Error())
+		case errors.Is(err, service.ErrTooManyAssignees),
+			errors.Is(err, service.ErrAssigneeMustBeStaff),
+			errors.Is(err, service.ErrTicketClosedCannotAssign):
+			respondError(w, http.StatusBadRequest, err.Error())
+		default:
+			respondInternal(w, err, "gagal menyimpan penugasan tiket")
+		}
+		return
+	}
 	respondJSON(w, http.StatusOK, ticket)
 }
 
