@@ -40,8 +40,8 @@ const ROLE_LABEL: Record<string, string> = {
   analyst: "Analyst",
   programmer: "Programmer",
   devops: "DevOps",
-  leader: "Leader",
-  admin: "Admin",
+  leader: "Kepala IT",
+  admin: "Koordinator IT",
   pelapor: "Pelapor",
 };
 
@@ -691,10 +691,10 @@ function StaffSection({
         </table>
       )}
 
-      {/* Tanda tangan — Leader IT mengetahui, Direktur RS menetapkan. */}
+      {/* Tanda tangan — Kepala IT mengetahui, Direktur RS menetapkan. */}
       <div className="mt-8 grid grid-cols-2 gap-10 text-center text-sm">
         <div>
-          <p className="mb-32">Mengetahui, Leader IT</p>
+          <p className="mb-32">Mengetahui, Kepala IT</p>
           <p className="border-t border-black pt-1 font-semibold">
             {leaderName || "(...........................)"}
           </p>

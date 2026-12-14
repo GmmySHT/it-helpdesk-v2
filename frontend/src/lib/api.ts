@@ -31,13 +31,44 @@ export type TicketStatus =
 
 export type TicketPriority = "low" | "medium" | "high" | "urgent";
 
+export type TicketAttachment = {
+  id: string;
+  ticket_id: string;
+  file_name: string;
+  file_size: number;
+  mime_type: string;
+  uploaded_by: string;
+  uploaded_at: string;
+};
+
+export async function uploadTicketAttachment(ticketId: string, token: string, file: File) {
+  const formData = new FormData();
+  formData.append("file", file);
+  return requestFormData<TicketAttachment>(`/tickets/${ticketId}/attachments`, formData, token);
+}
+
+export async function getTicketAttachments(ticketId: string, token: string) {
+  return request<TicketAttachment[]>(`/tickets/${ticketId}/attachments`, undefined, token);
+}
+
+export const listTicketAttachments = getTicketAttachments;
+
+export async function deleteTicketAttachment(ticketId: string, attachmentId: string, token: string) {
+  return request<{ message: string }>(
+    `/tickets/${ticketId}/attachments/${attachmentId}`,
+    { method: "DELETE" },
+    token
+  );
+}
+
+export function getTicketAttachmentUrl(ticketId: string, attachmentId: string) {
+  return `${API_BASE_URL}/tickets/${ticketId}/attachments/${attachmentId}/download`;
+}
+
 export type Ticket = {
   id: string;
   ticket_code?: string;
   ticket_type?: "regular" | "project";
-  project_status?: string;
-  start_date?: string;
-  target_date?: string;
   title: string;
   description: string;
   category_id: string;
@@ -69,11 +100,12 @@ export type Ticket = {
   analysis_by_name?: string;
   analysis_approval_required?: boolean | null;
   created_at: string;
-  // true kalau tiket sudah punya scan BAST bertanda tangan
   has_signoff?: boolean;
-  // Penugasan bisa lebih dari satu staf (maks 2). Elemen pertama sama
-  // dengan assigned_to; sisanya rekan pengerja.
   assignees?: { user_id: string; name?: string; assigned_by?: string; assigned_at?: string }[];
+  // Project fields
+  start_date?: string;
+  target_date?: string;
+  project_status?: string;
 };
 
 type LoginResponse = {
@@ -81,9 +113,12 @@ type LoginResponse = {
   user: User;
 };
 
-type ApiError = {
-  error: string;
-};
+class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
 
 // handleUnauthorized dipanggil setiap kali API mengembalikan 401 (token
 // tidak valid/kedaluwarsa) — DI MANA PUN itu terjadi, di halaman manapun.
@@ -122,7 +157,7 @@ async function request<T>(
   }
 
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as Partial<ApiError>;
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error || `Request gagal dengan status ${res.status}`);
   }
 
@@ -151,7 +186,7 @@ async function requestFormData<T>(
   }
 
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as Partial<ApiError>;
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error || `Request gagal dengan status ${res.status}`);
   }
 
@@ -193,6 +228,36 @@ export function updateCategoryApprovalGate(
   return request<Category>(`/categories/${categoryId}/approval-gate`, {
     method: "PATCH",
     body: JSON.stringify({ required }),
+  }, token);
+}
+
+export function createCategory(
+  token: string,
+  name: string,
+  description: string,
+  code: string
+) {
+  return request<Category>(`/categories`, {
+    method: "POST",
+    body: JSON.stringify({ name, description, code }),
+  }, token);
+}
+
+export function updateCategory(
+  token: string,
+  categoryId: string,
+  name: string,
+  description: string
+) {
+  return request<Category>(`/categories/${categoryId}`, {
+    method: "PUT",
+    body: JSON.stringify({ name, description }),
+  }, token);
+}
+
+export function deleteCategory(token: string, categoryId: string) {
+  return request<{ message: string }>(`/categories/${categoryId}`, {
+    method: "DELETE",
   }, token);
 }
 
@@ -330,13 +395,14 @@ export type TicketSignoff = {
 
 export function listTickets(
   token: string,
-  filters?: { status?: string; reporterId?: string; assigneeId?: string; atRisk?: boolean }
+  filters?: { status?: string; reporterId?: string; assigneeId?: string; atRisk?: boolean; overdue?: boolean }
 ) {
   const params = new URLSearchParams();
   if (filters?.status) params.set("status", filters.status);
   if (filters?.reporterId) params.set("reporter_id", filters.reporterId);
   if (filters?.assigneeId) params.set("assignee_id", filters.assigneeId);
   if (filters?.atRisk) params.set("at_risk", "1");
+  if (filters?.overdue) params.set("overdue", "1");
   const query = params.toString() ? `?${params.toString()}` : "";
   return request<Ticket[]>(`/tickets${query}`, {}, token);
 }
@@ -418,7 +484,7 @@ export async function deleteSignoff(
   );
   if (res.status === 401) handleUnauthorized();
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as Partial<ApiError>;
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error || `Gagal menghapus dokumen (${res.status})`);
   }
 }

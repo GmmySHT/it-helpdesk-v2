@@ -8,6 +8,7 @@ import { isReporter, isSupervisor } from "@/lib/roles";
 import { useNotificationsContext } from "@/lib/notifications-context";
 import { Sidebar } from "@/components/sidebar";
 import PageHeader from "@/components/page-header";
+import { AlertTriangle } from "lucide-react";
 import { RichTextEditor } from "@/components/rich-text-editor";
 import {
   Ticket,
@@ -19,6 +20,7 @@ import {
   listReporters,
   listAllUsers,
   createTicket,
+  uploadTicketAttachment,
 } from "@/lib/api";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -79,12 +81,15 @@ export function TicketsContent() {
   const [searchQuery, setSearchQuery] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [atRiskOnly, setAtRiskOnly] = useState(() => searchParams.get("at_risk") === "1");
+  const [overdueOnly, setOverdueOnly] = useState(() => searchParams.get("overdue") === "1");
+  const [viewMode, setViewMode] = useState<"assigned" | "all">("assigned");
 
   useEffect(() => {
     if (searchParams.get("create") === "1") setShowForm(true);
     const qs = searchParams.get("status") || "";
     setStatusFilter(qs);
     setAtRiskOnly(searchParams.get("at_risk") === "1");
+    setOverdueOnly(searchParams.get("overdue") === "1");
   }, [searchParams]);
   const [error, setError] = useState("");
 
@@ -97,6 +102,8 @@ export function TicketsContent() {
   const [createdFor, setCreatedFor] = useState("");
   const [deadline, setDeadline] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
 
   const isLeaderOrAdmin = isSupervisor(user?.role);
   // Analyst boleh membuat tiket persis seperti leader/admin: pilih pelapor,
@@ -108,25 +115,20 @@ export function TicketsContent() {
   }, [isLoading, user, router]);
 
   async function loadTickets() {
-    if (!token) return;
+    if (!token || !user) return;
     try {
-      if (atRiskOnly) {
-        // Filter di server memakai WHERE yang sama dengan hitungan kartu,
-        // jadi tiket di halaman lain tidak hilang dan jumlahnya identik.
-        const data = await listTickets(token, {
-          atRisk: true,
-          reporterId: reporterFilter || undefined,
-          assigneeId: staffFilter || undefined,
-        });
-        setTickets(data || []);
-      } else {
-        const data = await listTickets(token, {
-          status: statusFilter || undefined,
-          reporterId: reporterFilter || undefined,
-          assigneeId: staffFilter || undefined,
-        });
-        setTickets(data || []);
-      }
+      // Tab "assigned": otomatis tampil tiket untuk user ini saja.
+      // Tab "all": gunakan filter staffFilter jika ada (bisa kosong).
+      const effectiveStaffFilter = viewMode === "assigned" ? user.id : (staffFilter || undefined);
+
+      const data = await listTickets(token, {
+        status: atRiskOnly || overdueOnly ? undefined : (statusFilter || undefined),
+        reporterId: reporterFilter || undefined,
+        assigneeId: effectiveStaffFilter,
+        atRisk: atRiskOnly || undefined,
+        overdue: overdueOnly || undefined,
+      });
+      setTickets(data || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal memuat tiket");
     }
@@ -136,7 +138,7 @@ export function TicketsContent() {
     if (!token) return;
     loadTickets();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, statusFilter, reporterFilter, staffFilter, atRiskOnly]);
+  }, [token, statusFilter, reporterFilter, staffFilter, atRiskOnly, overdueOnly, viewMode]);
 
   // Data pendukung (kategori, daftar staf, daftar pelapor) tidak bergantung
   // pada filter — dimuat sekali per sesi, bukan setiap kali filter berubah.
@@ -155,6 +157,20 @@ export function TicketsContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMessageAt]);
 
+  function handleFileSelect(file: File) {
+    const MAX_SIZE = 10 * 1024 * 1024; // 10 MB
+    if (!file.type.includes("pdf")) {
+      setError("Hanya file PDF yang diperbolehkan");
+      return;
+    }
+    if (file.size > MAX_SIZE) {
+      setError(`Ukuran file terlalu besar. Maksimal 10 MB, Anda upload ${(file.size / 1024 / 1024).toFixed(1)} MB`);
+      return;
+    }
+    setAttachmentFile(file);
+    setError("");
+  }
+
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
     if (!token) return;
@@ -168,7 +184,7 @@ export function TicketsContent() {
 
     setIsSubmitting(true);
     try {
-      await createTicket(token, {
+      const created = await createTicket(token, {
         title,
         description,
         category_id: categoryId,
@@ -178,6 +194,16 @@ export function TicketsContent() {
         created_for: createdFor || undefined,
         deadline: deadline ? new Date(deadline).toISOString() : undefined,
       });
+
+      // Upload attachment jika ada
+      if (attachmentFile && created.id) {
+        try {
+          await uploadTicketAttachment(created.id, token, attachmentFile);
+        } catch (err) {
+          console.error("Upload gagal, tapi tiket sudah dibuat:", err);
+        }
+      }
+
       setTitle("");
       setDescription("");
       setCategoryId("");
@@ -186,6 +212,8 @@ export function TicketsContent() {
       setAssignedTo2("");
       setCreatedFor("");
       setDeadline("");
+      setAttachmentFile(null);
+      setUploadProgress(0);
       setShowForm(false);
       loadTickets();
     } catch (err) {
@@ -397,6 +425,68 @@ export function TicketsContent() {
               </div>
             )}
 
+            <div className="mb-5">
+              <label className={labelClass}>Dokumen Pendukung (opsional)</label>
+              <div
+                className="relative rounded-lg border-2 border-dashed border-border bg-card-hover p-6 text-center transition hover:border-accent/50"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.classList.add("border-accent");
+                }}
+                onDragLeave={(e) => {
+                  e.currentTarget.classList.remove("border-accent");
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.classList.remove("border-accent");
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) handleFileSelect(file);
+                }}
+              >
+                <input
+                  type="file"
+                  accept=".pdf"
+                  onChange={(e) => {
+                    const file = e.currentTarget.files?.[0];
+                    if (file) handleFileSelect(file);
+                  }}
+                  id="file-upload"
+                  className="hidden"
+                />
+                <label htmlFor="file-upload" className="cursor-pointer">
+                  <div className="text-sm text-text-muted">
+                    <p className="mb-1 font-medium">Drag & drop file PDF di sini</p>
+                    <p className="text-xs">atau</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => document.getElementById("file-upload")?.click()}
+                    className="mt-2 inline-block rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-card transition hover:bg-accent/80"
+                  >
+                    Pilih File
+                  </button>
+                </label>
+                <p className="mt-2 text-[11px] text-text-muted/60">
+                  Hanya PDF, maksimal 10 MB
+                </p>
+              </div>
+              {attachmentFile && (
+                <div className="mt-3 flex items-center justify-between rounded-lg bg-accent/10 p-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-text-primary">{attachmentFile.name}</p>
+                    <p className="text-xs text-text-muted">{(attachmentFile.size / 1024).toFixed(1)} KB</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAttachmentFile(null)}
+                    className="ml-2 shrink-0 text-sm font-semibold text-accent transition hover:text-accent/80"
+                  >
+                    Hapus
+                  </button>
+                </div>
+              )}
+            </div>
+
             <button
               type="submit"
               disabled={isSubmitting}
@@ -406,6 +496,33 @@ export function TicketsContent() {
             </button>
           </form>
         )}
+
+        {/* Tab: Assigned vs All */}
+        <div className="mb-5 flex gap-2 border-b border-border">
+          <button
+            onClick={() => {
+              setViewMode("assigned");
+              setStaffFilter("");
+            }}
+            className={`px-4 py-2 text-sm font-medium transition-all ${
+              viewMode === "assigned"
+                ? "border-b-2 border-accent text-accent"
+                : "text-text-muted hover:text-text-secondary"
+            }`}
+          >
+            Tiket Ditugaskan Ke Saya
+          </button>
+          <button
+            onClick={() => setViewMode("all")}
+            className={`px-4 py-2 text-sm font-medium transition-all ${
+              viewMode === "all"
+                ? "border-b-2 border-accent text-accent"
+                : "text-text-muted hover:text-text-secondary"
+            }`}
+          >
+            Semua Tiket
+          </button>
+        </div>
 
         <div className="mb-4">
           <input
@@ -434,6 +551,19 @@ export function TicketsContent() {
             )
           )}
 
+          <button
+            onClick={() => setOverdueOnly((v) => !v)}
+            aria-pressed={overdueOnly}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-[family-name:var(--font-display)] text-[11px] uppercase tracking-wide transition-all duration-150 ${
+              overdueOnly
+                ? "border-red-500 bg-red-500/15 text-red-500 font-semibold"
+                : "border-border text-text-secondary hover:border-red-500/50 hover:text-red-500 hover:bg-red-500/5"
+            }`}
+          >
+            <AlertTriangle className="h-3 w-3" />
+            Overdue
+          </button>
+
           <select
             value={reporterFilter}
             onChange={(e) => setReporterFilter(e.target.value)}
@@ -451,7 +581,8 @@ export function TicketsContent() {
           <select
             value={staffFilter}
             onChange={(e) => setStaffFilter(e.target.value)}
-            className="rounded-md border border-border bg-card-hover px-3 py-1.5 text-xs text-text-primary outline-none focus:border-accent"
+            disabled={viewMode === "assigned"}
+            className="rounded-md border border-border bg-card-hover px-3 py-1.5 text-xs text-text-primary outline-none focus:border-accent disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <option value="">Semua Staf</option>
             {staff.map((s) => (
@@ -461,12 +592,14 @@ export function TicketsContent() {
             ))}
           </select>
 
-          {(reporterFilter || staffFilter || statusFilter) && (
+          {(reporterFilter || staffFilter || statusFilter || overdueOnly || atRiskOnly) && (
             <button
               onClick={() => {
                 setReporterFilter("");
                 setStaffFilter("");
                 setStatusFilter("");
+                setOverdueOnly(false);
+                setAtRiskOnly(false);
               }}
               className="rounded-md border border-border px-3 py-1.5 text-xs text-text-muted transition-all duration-150 hover:border-red/40 hover:text-red"
             >

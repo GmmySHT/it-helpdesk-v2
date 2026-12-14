@@ -150,6 +150,11 @@ func New(db *pgxpool.Pool, simrsDB *pgxpool.Pool, hub *ws.Hub, opts Options) (ht
 	signoffRepo := repository.NewTicketSignoffRepository(db)
 	signoffHandler := handler.NewSignoffHandler(signoffRepo, ticketRepo)
 
+	// Ticket attachments (dokumen pendukung tiket)
+	attachmentRepo := repository.NewTicketAttachmentRepository(db)
+	attachmentService := service.NewTicketAttachmentService(attachmentRepo)
+	attachmentHandler := handler.NewTicketAttachmentHandler(attachmentService)
+
 	// Asset management repositories & services
 	assetRepo := repository.NewAssetRepository(db)
 	assetBorrowingRepo := repository.NewAssetBorrowingRepository(db)
@@ -202,6 +207,12 @@ func New(db *pgxpool.Pool, simrsDB *pgxpool.Pool, hub *ws.Hub, opts Options) (ht
 			r.Patch("/tickets/{id}/deadline", ticketHandler.UpdateDeadline)
 			r.Patch("/tickets/{id}/analysis", ticketHandler.UpdateAnalysis)
 
+			// Ticket attachments (dokumen pendukung)
+			r.Post("/tickets/{id}/attachments", attachmentHandler.Upload)
+			r.Get("/tickets/{id}/attachments", attachmentHandler.List)
+			r.Get("/tickets/{id}/attachments/{attachmentId}/download", attachmentHandler.Download)
+			r.Delete("/tickets/{id}/attachments/{attachmentId}", attachmentHandler.Delete)
+
 			// Modul Project — jalur terpisah dari alur tiket regular.
 			// Baca butuh level view; tulis butuh editor. Keputusan proposal
 			// dibatasi leader/admin (meski RBAC memberi editor ke role lain).
@@ -250,6 +261,9 @@ func New(db *pgxpool.Pool, simrsDB *pgxpool.Pool, hub *ws.Hub, opts Options) (ht
 			})
 
 			r.Get("/categories", categoryHandler.List)
+			r.Post("/categories", categoryHandler.Create)
+			r.Put("/categories/{id}", categoryHandler.Update)
+			r.Delete("/categories/{id}", categoryHandler.Delete)
 			r.Patch("/categories/{id}/approval-gate", categoryHandler.UpdateApprovalGate)
 			r.Get("/users/staff", userHandler.ListStaff)
 			// Daftar pelapor (role user) untuk dropdown filter di daftar tiket.

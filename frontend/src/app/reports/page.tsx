@@ -556,7 +556,7 @@ export default function ReportsPage() {
       const colCenter = (i: number) => marginL + colW * i + colW / 2;
       doc.setFontSize(10);
       doc.setTextColor(20);
-      doc.text("Mengetahui, Leader IT", colCenter(0), signY, { align: "center" });
+      doc.text("Mengetahui, Kepala / Koordinator IT", colCenter(0), signY, { align: "center" });
       doc.text("Menetapkan, Direktur RS", colCenter(1), signY, { align: "center" });
       doc.setDrawColor(150);
       doc.line(colCenter(0) - colW * 0.35, signY + 28, colCenter(0) + colW * 0.35, signY + 28);

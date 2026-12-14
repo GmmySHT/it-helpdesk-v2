@@ -149,6 +149,7 @@ type TicketFilter struct {
 	ReporterID string
 	AssigneeID string
 	AtRisk     bool
+	Overdue    bool
 }
 
 // buildFilterClause menyusun potongan WHERE + args secara berurutan, supaya
@@ -177,6 +178,10 @@ func (f TicketFilter) buildFilterClause(startIdx int) (string, []interface{}) {
 	if f.AtRisk {
 		// Sumber kebenaran yang sama dengan count kartu & widget at-risk.
 		clause += " AND " + ticketListAtRiskWhere
+	}
+	if f.Overdue {
+		// Tiket dengan deadline SLA sudah lewat dan belum resolved/closed
+		clause += " AND t.sla_deadline IS NOT NULL AND NOW() > t.sla_deadline AND t.status NOT IN ('resolved', 'closed')"
 	}
 	return clause, args
 }

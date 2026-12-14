@@ -248,9 +248,9 @@ func roleLabel(role string) string {
 	case model.RoleDevOps:
 		return "DevOps"
 	case model.RoleLeader:
-		return "Leader"
+		return "Kepala IT"
 	case model.RoleAdmin:
-		return "Admin"
+		return "Koordinator IT"
 	case model.RoleReporter:
 		return "Pelapor"
 	}

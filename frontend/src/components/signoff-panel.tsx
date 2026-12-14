@@ -27,13 +27,9 @@ type Props = {
   token: string;
   ticketId: string;
   isClosed: boolean;
-  reporterName?: string;
+  reporterName?: string | null;
   canDelete: boolean;
-  // Pelapor (role 'user') hanya MELIHAT dokumen yang sudah diunggah staf.
-  // Dia tidak boleh menerbitkan BAST sendiri maupun mengunggah scan, karena
-  // dokumen itu justru bukti yang harus dibuat oleh pihak IT.
   canUpload: boolean;
-  // Jenis dokumen: "analysis" (persetujuan analisa) atau "bast" (serah-terima).
   docType?: "analysis" | "bast";
   title?: string;
 };

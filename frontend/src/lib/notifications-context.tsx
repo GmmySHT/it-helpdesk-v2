@@ -39,6 +39,7 @@ export type Toast = {
   id: string;
   title: string;
   message: string;
+  variant?: "success" | "error" | "info" | "warning";
 };
 
 type NotificationsContextType = {
@@ -48,6 +49,9 @@ type NotificationsContextType = {
   lastMessageAt: number;
   toasts: Toast[];
   dismissToast: (id: string) => void;
+  // Toast lokal untuk feedback aksi CRUD (simpan, hapus, gagal, dst).
+  // Tidak lewat WebSocket — langsung tampil di klien yang melakukan aksi.
+  pushToast: (title: string, message: string, variant?: Toast["variant"]) => void;
   // Naik 1 setiap kali izin mungkin berubah (event dari server, atau
   // WebSocket baru tersambung/tersambung ulang). Komponen yang
   // bergantung pada izin cukup memantau nilai ini lalu fetch ulang.
@@ -240,6 +244,17 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const pushToast = useCallback(
+    (title: string, message: string, variant: Toast["variant"] = "info") => {
+      const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [{ id, title, message, variant }, ...prev]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4500);
+    },
+    []
+  );
+
   return (
     <NotificationsContext.Provider
       value={{
@@ -249,6 +264,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
         lastMessageAt,
         toasts,
         dismissToast,
+        pushToast,
         permissionsVersion,
       }}
     >

@@ -356,7 +356,7 @@ export default function TicketPrintPage() {
         </p>
 
         {/* Empat kolom tanda tangan: Manajer pelapor, Analyst,
-            Programmer/pengerja, Koordinator/Leader IT. */}
+            Programmer/pengerja, Koordinator IT. */}
         <div className="mt-10 grid grid-cols-2 gap-8 text-center text-sm">
           <div>
             <p className="mb-20">Manajer dari Pelapor</p>

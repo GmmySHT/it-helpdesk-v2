@@ -20,8 +20,8 @@ export const ROLE_LABEL: Record<string, string> = {
   analyst: "Analyst",
   programmer: "Programmer",
   devops: "DevOps",
-  leader: "Leader",
-  admin: "Administrator",
+  leader: "Kepala IT",
+  admin: "Koordinator IT",
 };
 
 export function roleLabel(role: string): string {

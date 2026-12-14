@@ -847,7 +847,7 @@ var ErrTicketClosedCannotAssign = errors.New("tiket yang sudah closed tidak bisa
 // pengerja. Status ikut menyesuaikan: tiket 'unassigned' yang diberi
 // assignee menjadi 'assigned', dan sebaliknya bila semua assignee dilepas.
 func (s *TicketService) SetAssignees(ctx context.Context, ticketID, actorID string, role model.UserRole, userIDs []string) (*model.Ticket, error) {
-	if !model.IsSupervisor(role) {
+	if role != model.RoleLeader && role != model.RoleAnalyst {
 		return nil, ErrOnlyLeaderCanAssign
 	}
 	ticket, err := s.ticketRepo.FindByID(ctx, ticketID)
