@@ -108,6 +108,7 @@ export default function TicketDetailPage() {
 
   const [resolveMessage, setResolveMessage] = useState("");
   const [resolveFiles, setResolveFiles] = useState<File[]>([]);
+  const [showResolveModal, setShowResolveModal] = useState(false);
   const [reviewMessage, setReviewMessage] = useState("");
   const [reviewFiles, setReviewFiles] = useState<File[]>([]);
   const [reopenReason, setReopenReason] = useState("");
@@ -346,7 +347,13 @@ export default function TicketDetailPage() {
       setError("Keterangan resolve wajib diisi");
       return;
     }
-    runAction(() => resolveTicket(token, ticketId, resolveMessage, resolveFiles));
+    runAction(() => resolveTicket(token, ticketId, resolveMessage, resolveFiles)).then((ok) => {
+      if (ok) {
+        setShowResolveModal(false);
+        setResolveMessage("");
+        setResolveFiles([]);
+      }
+    });
   }
 
   function handleClose(e: FormEvent) {
@@ -797,68 +804,51 @@ export default function TicketDetailPage() {
               )}
 
               {canResolve && (
-                <form onSubmit={handleResolve} className="rounded-lg border border-border bg-card p-5">
-                  <h3 className={formTitleClass}>Selesaikan Tiket</h3>
-                  <RichTextEditor
-                    value={resolveMessage}
-                    onChange={setResolveMessage}
-                    placeholder="Jelaskan bagaimana masalah ini diselesaikan... bisa sisipkan gambar langsung di sini"
-                  />
-                  <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={(e) => setResolveFiles(Array.from(e.target.files || []))}
-                    className="mt-3 w-full text-xs text-text-muted file:mr-3 file:rounded-md file:border-0 file:bg-border file:px-3 file:py-2 file:text-xs file:text-text-primary"
-                  />
-                  <p className="mb-4 mt-1.5 text-[11px] text-text-muted/60">
-                    Lampiran opsional. Gambar bukti bisa diunggah di sini atau
-                    disisipkan langsung di dalam keterangan lewat tombol 🖼 pada editor.
-                  </p>
+                <div className="mb-6">
                   <button
-                    type="submit"
-                    disabled={actionLoading}
-                    className="w-full rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-card transition-all duration-150 hover:bg-accent/80 disabled:opacity-50"
+                    onClick={() => setShowResolveModal(true)}
+                    className="w-full rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-card transition-all duration-150 hover:bg-accent/80"
                   >
-                    {actionLoading ? "Menyimpan..." : "Resolve Tiket"}
+                    Selesaikan Tiket
                   </button>
-                </form>
+                </div>
               )}
 
               {canReassign && (
-                <form onSubmit={handleReassign} className="rounded-lg border border-amber/30 bg-amber/5 p-5">
-                  <h3 className={formTitleClass}>Reassign Paksa</h3>
-                  <select
-                    required
-                    value={reassignStaffId}
-                    onChange={(e) => setReassignStaffId(e.target.value)}
-                    className={`${inputClass} mb-3`}
-                  >
-                    <option value="">-- Pilih staf pengganti --</option>
-                    {staff
-                      .filter((s) => s.id !== ticket.claimed_by)
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                  </select>
-                  <textarea
-                    required
-                    placeholder="Alasan reassign (misal: staf berhalangan)"
-                    value={reassignReason}
-                    onChange={(e) => setReassignReason(e.target.value)}
-                    rows={2}
-                    className={`${inputClass} mb-4`}
-                  />
-                  <button
-                    type="submit"
-                    disabled={actionLoading}
-                    className="w-full rounded-md bg-amber px-4 py-2.5 text-sm font-semibold text-card transition-all duration-150 hover:bg-amber/80 disabled:opacity-50"
-                  >
-                    {actionLoading ? "Memproses..." : "Reassign Sekarang"}
-                  </button>
-                </form>
+                <Collapsible title="Reassign Paksa" defaultOpen={false} badge={<span className="text-xs text-amber">Tindakan Admin</span>}>
+                  <form onSubmit={handleReassign}>
+                    <select
+                      required
+                      value={reassignStaffId}
+                      onChange={(e) => setReassignStaffId(e.target.value)}
+                      className={`${inputClass} mb-3`}
+                    >
+                      <option value="">-- Pilih staf pengganti --</option>
+                      {staff
+                        .filter((s) => s.id !== ticket.claimed_by)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                    </select>
+                    <textarea
+                      required
+                      placeholder="Alasan reassign (misal: staf berhalangan)"
+                      value={reassignReason}
+                      onChange={(e) => setReassignReason(e.target.value)}
+                      rows={2}
+                      className={`${inputClass} mb-4`}
+                    />
+                    <button
+                      type="submit"
+                      disabled={actionLoading}
+                      className="w-full rounded-md bg-amber px-4 py-2.5 text-sm font-semibold text-card transition-all duration-150 hover:bg-amber/80 disabled:opacity-50"
+                    >
+                      {actionLoading ? "Memproses..." : "Reassign Sekarang"}
+                    </button>
+                  </form>
+                </Collapsible>
               )}
 
               {canReview && (
@@ -1219,6 +1209,58 @@ export default function TicketDetailPage() {
           </div>
         </div>
       </main>
+
+      {showResolveModal && canResolve && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setShowResolveModal(false)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+              <div>
+                <p className={formTitleClass}>Selesaikan Tiket</p>
+                <p className="text-[11px] text-text-muted">Jelaskan penanganan yang sudah dilakukan.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowResolveModal(false)}
+                className="rounded-md border border-border p-1.5 text-text-muted transition-colors hover:bg-border hover:text-text-primary"
+                aria-label="Tutup"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleResolve} className="flex-1 overflow-y-auto p-5">
+              <RichTextEditor
+                value={resolveMessage}
+                onChange={setResolveMessage}
+                placeholder="Jelaskan bagaimana masalah ini diselesaikan... bisa sisipkan gambar langsung di sini"
+              />
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                onChange={(e) => setResolveFiles(Array.from(e.target.files || []))}
+                className="mt-3 w-full text-xs text-text-muted file:mr-3 file:rounded-md file:border-0 file:bg-border file:px-3 file:py-2 file:text-xs file:text-text-primary"
+              />
+              <p className="mb-4 mt-1.5 text-[11px] text-text-muted/60">
+                Lampiran opsional. Gambar bukti bisa diunggah di sini atau disisipkan langsung di dalam keterangan lewat tombol 🖼 pada editor.
+              </p>
+              <button
+                type="submit"
+                disabled={actionLoading}
+                className="w-full rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-card transition-all duration-150 hover:bg-accent/80 disabled:opacity-50"
+              >
+                {actionLoading ? "Menyimpan..." : "Selesaikan Tiket"}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
